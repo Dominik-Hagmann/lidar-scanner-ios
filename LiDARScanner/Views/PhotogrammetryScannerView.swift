@@ -21,6 +21,7 @@ struct PhotogrammetryScannerView: View {
 
             if model.current == nil, let session = model.captureSession {
                 ObjectCaptureView(session: session)
+                    .hideObjectReticle(model.captureMode == .area)
                     .ignoresSafeArea()
                 LinearGradient(
                     colors: [.black.opacity(0.7), .clear, .black.opacity(0.45)],
@@ -35,8 +36,8 @@ struct PhotogrammetryScannerView: View {
                 header
 
                 if model.current == nil,
-                   model.captureSession != nil,
-                   model.sessionState == .ready,
+                   let session = model.captureSession,
+                   session.state == .ready,
                    !model.isRecording,
                    !model.isReconstructing {
                     Picker(L("Capture Type"), selection: $model.captureMode) {
@@ -74,7 +75,7 @@ struct PhotogrammetryScannerView: View {
 
                 if model.current == nil,
                    let session = model.captureSession,
-                   model.sessionState == .capturing,
+                   session.state == .capturing,
                    model.showPointCloudOverlay {
                     pointCloudGuidanceCard(session: session)
                 }
@@ -101,7 +102,7 @@ struct PhotogrammetryScannerView: View {
                         ProgressView()
                             .controlSize(.large)
                     }
-                } else if model.captureSession != nil {
+                } else if let session = model.captureSession {
                     HStack {
                         Spacer()
                         VStack(spacing: 12) {
@@ -116,7 +117,7 @@ struct PhotogrammetryScannerView: View {
                                 .accessibilityLabel(L(torch.isOn ? "Turn Off Torch" : "Turn On Torch"))
                             }
 
-                            if model.sessionState == .capturing {
+                            if session.state == .capturing {
                                 Button {
                                     model.showPointCloudOverlay.toggle()
                                 } label: {
@@ -254,6 +255,15 @@ struct PhotogrammetryScannerView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(24)
+        } else if model.startFailed {
+            Button {
+                model.retryCamera()
+            } label: {
+                Label(L("Retry Camera"), systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(mint)
+            .foregroundStyle(.black)
         } else {
             Image(systemName: "viewfinder")
                 .font(.system(size: 72, weight: .ultraLight))
@@ -350,13 +360,30 @@ struct PhotogrammetryScannerView: View {
                     }
                     .padding(.top, 4)
                 }
-            } else if model.captureSession != nil {
-                switch model.sessionState {
+            } else if let session = model.captureSession {
+                let liveState = session.state
+                switch liveState {
+                case .initializing:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(L("Preparing camera…"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(minHeight: 46)
+
                 case .ready:
                     Text(model.captureMode.subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if session.cameraTracking != .normal {
+                        Text(L("Move the device slowly to initialize tracking."))
+                            .font(.caption)
+                            .foregroundStyle(.amberAccent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Button {
                         model.beginCaptureFlow()
                     } label: {
@@ -472,6 +499,16 @@ struct PhotogrammetryScannerView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            } else if model.startFailed {
+                Button {
+                    model.retryCamera()
+                } label: {
+                    Label(L("Retry Camera"), systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(mint)
+                .foregroundStyle(.black)
             } else {
                 Text(model.isSupported ? model.status : L("Open the archive to inspect saved scans or switch capture modes above."))
                     .font(.subheadline)

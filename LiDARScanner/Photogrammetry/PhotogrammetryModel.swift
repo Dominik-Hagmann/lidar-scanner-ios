@@ -6,7 +6,14 @@ import SwiftUI
 
 @MainActor
 final class PhotogrammetryModel: ObservableObject {
-    @Published var captureMode: PhotogrammetryCaptureMode = .object
+    @Published var captureMode: PhotogrammetryCaptureMode = .object {
+        didSet {
+            guard captureMode != oldValue, !isRecording, !isReconstructing, current == nil else { return }
+            if let session = captureSession, case .ready = session.state {
+                setStatus(captureMode == .object ? "Aim at the object and tap Start Detection." : "Point at the surface or area and tap Start Capture.")
+            }
+        }
+    }
     @Published private(set) var current: PhotogrammetryProject?
     @Published private(set) var archive: [PhotogrammetryProject] = []
 
@@ -26,6 +33,7 @@ final class PhotogrammetryModel: ObservableObject {
     @Published private(set) var reconstructionStageText: String = ""
     @Published private(set) var status: String = LanguageManager.string("Point the camera at your subject or area.")
     @Published private(set) var cameraDenied = false
+    @Published private(set) var startFailed = false
 
     @Published var showPointCloudOverlay = true
     @Published var isAutoCaptureEnabled = true {
@@ -42,6 +50,7 @@ final class PhotogrammetryModel: ObservableObject {
 
     private var photogrammetrySession: PhotogrammetrySession?
     private var observerTasks: [Task<Void, Never>] = []
+    private var startTask: Task<Void, Never>?
     private var reconstructionTask: Task<Void, Never>?
     private var activeCaptureProject: PhotogrammetryProject?
     private var foreground = true
@@ -62,6 +71,7 @@ final class PhotogrammetryModel: ObservableObject {
     }
 
     deinit {
+        startTask?.cancel()
         observerTasks.forEach { $0.cancel() }
         reconstructionTask?.cancel()
         photogrammetrySession?.cancel()
@@ -159,20 +169,21 @@ final class PhotogrammetryModel: ObservableObject {
     }
 
     func prepare() {
-        guard foreground, current == nil, captureSession == nil, !isReconstructing else { return }
+        guard foreground, current == nil, captureSession == nil, startTask == nil, !isReconstructing else { return }
+        startFailed = false
         guard isSupported else {
             setStatus("Apple Photogrammetry requires an iPhone or iPad with LiDAR and iOS 17 or later. The Simulator cannot capture photos.")
             return
         }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            startLiveCaptureSession()
+            scheduleLiveCaptureSession()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if allowed {
-                        self.startLiveCaptureSession()
+                        self.scheduleLiveCaptureSession()
                     } else {
                         self.cameraDenied = true
                         self.setStatus("Please allow camera access in the device settings.")
@@ -185,7 +196,25 @@ final class PhotogrammetryModel: ObservableObject {
         }
     }
 
-    private func startLiveCaptureSession() {
+    func retryCamera() {
+        startFailed = false
+        errorMessage = nil
+        prepare()
+    }
+
+    private func scheduleLiveCaptureSession() {
+        guard foreground, isSupported, current == nil, captureSession == nil else { return }
+        startTask?.cancel()
+        setStatus("Preparing camera…")
+        startTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled, self.foreground, self.current == nil else { return }
+            self.startTask = nil
+            self.startLiveCaptureSessionNow()
+        }
+    }
+
+    private func startLiveCaptureSessionNow() {
         guard foreground, isSupported, current == nil else { return }
         teardownCaptureSession(discardIfEmpty: true)
 
@@ -207,7 +236,9 @@ final class PhotogrammetryModel: ObservableObject {
         do {
             try PhotogrammetryStore.createDirectories(for: project)
         } catch {
+            startFailed = true
             errorMessage = error.localizedDescription
+            setStatus("Camera could not start. Tap Retry to try again.")
             return
         }
 
@@ -217,23 +248,24 @@ final class PhotogrammetryModel: ObservableObject {
         config.checkpointDirectory = project.checkpointsDirectory
         config.isOverCaptureEnabled = true
 
-        session.start(imagesDirectory: project.imagesDirectory, configuration: config)
-        session.isAutoCaptureEnabled = isAutoCaptureEnabled
-        session.shouldPlayHaptics = true
-
-        captureSession = session
         cameraDenied = false
+        startFailed = false
+        captureSession = session
         sessionState = session.state
-        maxInputImages = session.maximumNumberOfInputImages
         numberOfShotsTaken = 0
         userCompletedScanPass = false
         canRequestImageCapture = false
         isPaused = false
         feedback = []
         tracking = session.cameraTracking
-        setStatus(captureMode == .object ? "Aim at the object and tap Start Detection." : "Point at the surface or area and tap Start Capture.")
+        setStatus("Preparing camera…")
 
         attachObservers(to: session)
+        session.start(imagesDirectory: project.imagesDirectory, configuration: config)
+        session.isAutoCaptureEnabled = isAutoCaptureEnabled
+        session.shouldPlayHaptics = true
+        maxInputImages = session.maximumNumberOfInputImages
+        handleCaptureStateChange(session.state)
     }
 
     private func attachObservers(to session: ObjectCaptureSession) {
@@ -327,10 +359,15 @@ final class PhotogrammetryModel: ObservableObject {
 
     func beginCaptureFlow() {
         guard let session = captureSession else { return }
+        let liveState = session.state
         activeCaptureProject?.captureMode = captureMode
-        switch (captureMode, sessionState) {
+        switch (captureMode, liveState) {
         case (.object, .ready):
-            _ = session.startDetecting()
+            let started = session.startDetecting()
+            if !started {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                setStatus("Point directly at a well-lit object on a textured surface, then tap Start Detection again.")
+            }
         case (.object, .detecting):
             session.startCapturing()
         case (.area, .ready):
@@ -379,7 +416,7 @@ final class PhotogrammetryModel: ObservableObject {
             let diskImages = project.imageURLs
             if diskImages.isEmpty {
                 try? PhotogrammetryStore.delete(project)
-                startLiveCaptureSession()
+                scheduleLiveCaptureSession()
             } else {
                 project.shotCount = diskImages.count
                 project.phase = .captured
@@ -394,7 +431,7 @@ final class PhotogrammetryModel: ObservableObject {
                 setStatus("Capture stopped. All %@ captured photos were saved.", "\(diskImages.count)")
             }
         } else {
-            startLiveCaptureSession()
+            scheduleLiveCaptureSession()
         }
     }
 
@@ -424,7 +461,7 @@ final class PhotogrammetryModel: ObservableObject {
         guard !savedImages.isEmpty else {
             try? PhotogrammetryStore.delete(project)
             setStatus("No photos were saved. Please try again.")
-            startLiveCaptureSession()
+            scheduleLiveCaptureSession()
             return
         }
 
@@ -459,8 +496,9 @@ final class PhotogrammetryModel: ObservableObject {
             let savedImages = project.imageURLs
             if savedImages.isEmpty {
                 try? PhotogrammetryStore.delete(project)
+                startFailed = true
                 errorMessage = error.localizedDescription
-                startLiveCaptureSession()
+                setStatus("Camera could not start. Tap Retry to try again.")
             } else {
                 project.shotCount = savedImages.count
                 project.phase = .captured
@@ -705,6 +743,8 @@ final class PhotogrammetryModel: ObservableObject {
     }
 
     private func teardownCaptureSession(discardIfEmpty: Bool) {
+        startTask?.cancel()
+        startTask = nil
         observerTasks.forEach { $0.cancel() }
         observerTasks.removeAll()
         if let session = captureSession {

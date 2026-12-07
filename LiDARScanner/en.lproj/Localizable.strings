@@ -577,3 +577,7 @@
 "Photogrammetry Scans" = "Photogrammetry Scans";
 "The captured photos and 3D model will be removed from this device." = "The captured photos and 3D model will be removed from this device.";
 "Open the archive to inspect saved scans or switch capture modes above." = "Open the archive to inspect saved scans or switch capture modes above.";
+"Point directly at a well-lit object on a textured surface, then tap Start Detection again." = "Point directly at a well-lit object on a textured surface, then tap Start Detection again.";
+"Camera could not start. Tap Retry to try again." = "Camera could not start. Tap Retry to try again.";
+"Move the device slowly to initialize tracking." = "Move the device slowly to initialize tracking.";
+"Retry Camera" = "Retry Camera";

@@ -577,3 +577,7 @@
 "Photogrammetry Scans" = "Photogrammetrie-Scans";
 "The captured photos and 3D model will be removed from this device." = "Die aufgenommenen Fotos und das 3D-Modell werden von diesem Gerät entfernt.";
 "Open the archive to inspect saved scans or switch capture modes above." = "Öffne das Archiv für gespeicherte Scans oder wechsle oben den Aufnahmemodus.";
+"Point directly at a well-lit object on a textured surface, then tap Start Detection again." = "Direkt auf ein gut beleuchtetes Objekt auf strukturierter Fläche zielen und Erkennung starten erneut tippen.";
+"Camera could not start. Tap Retry to try again." = "Kamera konnte nicht gestartet werden. Zum Wiederholen antippen.";
+"Move the device slowly to initialize tracking." = "Gerät langsam bewegen, um das Tracking zu initialisieren.";
+"Retry Camera" = "Kamera neu starten";
