@@ -44,6 +44,9 @@ final class ScanUITests: XCTestCase {
         germanSettings.name = "German-Settings-iPhone"; germanSettings.lifetime = .keepAlways; add(germanSettings)
 
         let creditsButton = app.buttons["Projekt & Credits"]
+        if !creditsButton.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
         XCTAssertTrue(creditsButton.waitForExistence(timeout: 5))
         creditsButton.tap()
         XCTAssertTrue(app.navigationBars["Über & Danksagung"].waitForExistence(timeout: 5))
@@ -75,5 +78,36 @@ final class ScanUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 5))
         app.segmentedControls.buttons["System"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+    }
+
+    func testPhotogrammetryModeAndArchiveEnglishAndGerman() {
+        continueAfterFailure = false
+
+        let enApp = XCUIApplication()
+        enApp.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-appLanguage", "system"]
+        enApp.launch()
+
+        let photoEN = enApp.segmentedControls.buttons["Photogrammetry"]
+        XCTAssertTrue(photoEN.waitForExistence(timeout: 10))
+        photoEN.tap()
+        XCTAssertTrue(enApp.staticTexts["Apple Object Capture · USDZ"].waitForExistence(timeout: 5))
+        let enShot = XCTAttachment(screenshot: enApp.screenshot())
+        enShot.name = "Photogrammetry-mode-iPhone"; enShot.lifetime = .keepAlways; add(enShot)
+        enApp.buttons["Saved Scans"].tap()
+        XCTAssertTrue(enApp.navigationBars["Photogrammetry Scans"].waitForExistence(timeout: 5))
+        enApp.buttons["Done"].tap()
+        enApp.terminate()
+
+        let deApp = XCUIApplication()
+        deApp.launchArguments += ["-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-appLanguage", "system"]
+        deApp.launch()
+
+        let photoDE = deApp.segmentedControls.buttons["Photogrammetrie"]
+        XCTAssertTrue(photoDE.waitForExistence(timeout: 10))
+        photoDE.tap()
+        XCTAssertTrue(deApp.staticTexts["Apple Object Capture · USDZ"].waitForExistence(timeout: 5))
+        deApp.buttons["Gespeicherte Scans"].tap()
+        XCTAssertTrue(deApp.navigationBars["Photogrammetrie-Scans"].waitForExistence(timeout: 5))
+        deApp.buttons["Fertig"].tap()
     }
 }

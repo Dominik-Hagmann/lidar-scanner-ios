@@ -1509,6 +1509,123 @@ final class ScanTests: XCTestCase {
         XCTAssertTrue(gText.contains("#Kuppel"))
         XCTAssertTrue(gText.contains("Forum Sektor B"))
     }
+
+    func testPhotoCoverageTrackerLevelsDeduplicationAndReset() {
+        let tracker = PhotoCoverageTracker(voxelSize: 0.1)
+        let targetPoint = SIMD3<Float>(0.05, 0.05, 0.05)
+
+        // Single photo with duplicate points in the same voxel counts once -> singleView
+        let snap1 = tracker.recordPhoto(
+            worldPoints: [targetPoint, SIMD3<Float>(0.06, 0.05, 0.05), SIMD3<Float>(0.55, 0.05, 0.05)],
+            cameraPosition: SIMD3<Float>(1.0, 0.05, 0.05)
+        )
+        XCTAssertEqual(snap1.stats.photoCount, 1)
+        XCTAssertEqual(snap1.stats.coveredVoxelCount, 2)
+        XCTAssertEqual(snap1.level(at: targetPoint), .singleView)
+        XCTAssertEqual(snap1.level(at: SIMD3<Float>(2.0, 0.0, 0.0)), .uncovered)
+
+        // Second photo from the SAME angle stays singleView (needs >=3 shots or >=2 distinct angles)
+        let snap2 = tracker.recordPhoto(
+            worldPoints: [targetPoint],
+            cameraPosition: SIMD3<Float>(1.2, 0.05, 0.05)
+        )
+        XCTAssertEqual(snap2.stats.photoCount, 2)
+        XCTAssertEqual(snap2.level(at: targetPoint), .singleView)
+
+        // Third photo from a distinct viewing direction promotes to wellCovered
+        let snap3 = tracker.recordPhoto(
+            worldPoints: [targetPoint],
+            cameraPosition: SIMD3<Float>(0.05, 0.05, 1.0)
+        )
+        XCTAssertEqual(snap3.stats.photoCount, 3)
+        XCTAssertEqual(snap3.level(at: targetPoint), .wellCovered)
+        XCTAssertEqual(snap3.stats.wellCoveredVoxelCount, 1)
+
+        // Two distinct angles directly promote on second shot for a fresh voxel
+        let secondVoxel = SIMD3<Float>(1.05, 0.05, 0.05)
+        _ = tracker.recordPhoto(worldPoints: [secondVoxel], cameraPosition: SIMD3<Float>(2.0, 0.05, 0.05))
+        let snap4 = tracker.recordPhoto(worldPoints: [secondVoxel], cameraPosition: SIMD3<Float>(1.05, 0.05, 1.0))
+        XCTAssertEqual(snap4.level(at: secondVoxel), .wellCovered)
+
+        let cleared = tracker.reset()
+        XCTAssertEqual(cleared.stats, .zero)
+        XCTAssertEqual(cleared.level(at: targetPoint), .uncovered)
+    }
+
+    func testPhotogrammetryStorePreservesImagesAndExportsZIPs() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("photogrammetry-store-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        var project = PhotogrammetryProject(
+            id: UUID(),
+            startedAt: Date(),
+            updatedAt: Date(),
+            appVersion: "1.3.0",
+            appBuild: "5",
+            device: "iPhone16,1",
+            operatingSystem: "18.0",
+            captureMode: .area,
+            phase: .captured,
+            shotCount: 2,
+            passCount: 1
+        )
+        try PhotogrammetryStore.createDirectories(for: project, baseRoot: tempRoot)
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48))
+        let image = renderer.image { ctx in
+            UIColor.systemMint.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        }
+        let imgData = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
+        let img1 = project.imagesDirectory(in: tempRoot).appendingPathComponent("IMG_0001.jpg")
+        let img2 = project.imagesDirectory(in: tempRoot).appendingPathComponent("IMG_0002.jpg")
+        try imgData.write(to: img1, options: .atomic)
+        try imgData.write(to: img2, options: .atomic)
+
+        // Simulate checkpoint artifact + reconstructed USDZ model
+        let checkpointMarker = project.checkpointsDirectory(in: tempRoot).appendingPathComponent("tmp.ckpt")
+        try Data("ckpt".utf8).write(to: checkpointMarker, options: .atomic)
+        try Data("usdz-placeholder".utf8).write(to: project.modelURL(in: tempRoot), options: .atomic)
+        project.phase = .completed
+        try PhotogrammetryStore.save(project, baseRoot: tempRoot)
+        PhotogrammetryStore.writeThumbnail(for: project, baseRoot: tempRoot)
+
+        // Cleaning checkpoints must strictly preserve images and model.usdz
+        PhotogrammetryStore.cleanupCheckpoints(for: project, baseRoot: tempRoot)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.checkpointsDirectory(in: tempRoot).path))
+        XCTAssertEqual(project.imageURLs(in: tempRoot).count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: project.modelURL(in: tempRoot).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: project.previewImageURL(in: tempRoot).path))
+
+        let listed = try PhotogrammetryStore.list(baseRoot: tempRoot)
+        XCTAssertEqual(listed.count, 1)
+        XCTAssertEqual(listed.first?.captureMode, .area)
+        XCTAssertEqual(listed.first?.phase, .completed)
+
+        let imagesZIP = try PhotogrammetryStore.exportImages(for: project, baseRoot: tempRoot)
+        defer { try? FileManager.default.removeItem(at: imagesZIP.deletingLastPathComponent()) }
+        let extractedImages = tempRoot.appendingPathComponent("extracted-images", isDirectory: true)
+        try ZipArchive.extract(from: imagesZIP, to: extractedImages)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractedImages.appendingPathComponent("images/IMG_0001.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractedImages.appendingPathComponent("images/IMG_0002.jpg").path))
+
+        let captureZIP = try PhotogrammetryStore.exportCapture(for: project, baseRoot: tempRoot)
+        defer { try? FileManager.default.removeItem(at: captureZIP.deletingLastPathComponent()) }
+        let extractedCapture = tempRoot.appendingPathComponent("extracted-capture", isDirectory: true)
+        try ZipArchive.extract(from: captureZIP, to: extractedCapture)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractedCapture.appendingPathComponent("Photogrammetry/scan.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractedCapture.appendingPathComponent("Photogrammetry/model.usdz").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractedCapture.appendingPathComponent("Photogrammetry/images/IMG_0001.jpg").path))
+
+        try PhotogrammetryStore.delete(project, baseRoot: tempRoot)
+        XCTAssertTrue(try PhotogrammetryStore.list(baseRoot: tempRoot).isEmpty)
+    }
+
+    func testScanSettingsDefaultsSaveImagesEnabled() {
+        let settings = ScanSettings()
+        XCTAssertTrue(settings.saveImages)
+    }
 }
 
 private extension JSONDecoder {

@@ -38,13 +38,19 @@ struct LiveCameraView: UIViewRepresentable {
     @ObservedObject var model: ScanModel
     let showPoints: Bool
     let showMesh: Bool
+    let showCoverage: Bool
 
     final class Coordinator {
         let node = SCNNode()
         let meshRootNode = SCNNode()
+        let coverageRootNode = SCNNode()
+        let cameraPinsNode = SCNNode()
         var version = -1
         var renderedMeshVersion = -1
         private var chunkNodes: [UUID: (node: SCNNode, version: Int)] = [:]
+        private var coverageChunkNodes: [UUID: (node: SCNNode, meshVersion: Int, coverageVersion: Int)] = [:]
+        private var renderedCoverageVersion = -1
+        private var renderedPinCount = 0
 
         func syncMeshes(showMesh: Bool, model: ScanModel) {
             meshRootNode.isHidden = !showMesh
@@ -76,6 +82,47 @@ struct LiveCameraView: UIViewRepresentable {
                 }
             }
         }
+
+        func syncCoverage(showCoverage: Bool, model: ScanModel) {
+            let visible = showCoverage && model.isRecording
+            coverageRootNode.isHidden = !visible
+            cameraPinsNode.isHidden = !visible
+            guard visible else { return }
+
+            let coverageVersion = model.coverageSnapshot.version
+            let entries = model.meshAnchorEntries()
+            let activeIDs = Set(entries.map(\.id))
+            for (id, entry) in coverageChunkNodes where !activeIDs.contains(id) {
+                entry.node.removeFromParentNode()
+                coverageChunkNodes.removeValue(forKey: id)
+            }
+
+            let snapshot = model.coverageSnapshot
+            for item in entries {
+                if let existing = coverageChunkNodes[item.id] {
+                    if existing.meshVersion != item.version || existing.coverageVersion != coverageVersion {
+                        existing.node.simdTransform = item.anchor.transform
+                        existing.node.geometry = PhotoCoverageVisuals.makeCoverageGeometry(from: item.anchor, snapshot: snapshot)
+                        coverageChunkNodes[item.id] = (existing.node, item.version, coverageVersion)
+                    }
+                } else {
+                    let chunkNode = SCNNode()
+                    chunkNode.simdTransform = item.anchor.transform
+                    chunkNode.geometry = PhotoCoverageVisuals.makeCoverageGeometry(from: item.anchor, snapshot: snapshot)
+                    coverageRootNode.addChildNode(chunkNode)
+                    coverageChunkNodes[item.id] = (chunkNode, item.version, coverageVersion)
+                }
+            }
+
+            if renderedCoverageVersion != coverageVersion {
+                renderedCoverageVersion = coverageVersion
+                PhotoCoverageVisuals.syncCameraPins(
+                    into: cameraPinsNode,
+                    positions: snapshot.cameraPositions,
+                    existingCount: &renderedPinCount
+                )
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -86,9 +133,12 @@ struct LiveCameraView: UIViewRepresentable {
         view.scene = SCNScene()
         view.scene.rootNode.addChildNode(context.coordinator.node)
         view.scene.rootNode.addChildNode(context.coordinator.meshRootNode)
+        view.scene.rootNode.addChildNode(context.coordinator.coverageRootNode)
+        view.scene.rootNode.addChildNode(context.coordinator.cameraPinsNode)
         view.automaticallyUpdatesLighting = false
         view.preferredFramesPerSecond = 30
         context.coordinator.syncMeshes(showMesh: showMesh, model: model)
+        context.coordinator.syncCoverage(showCoverage: showCoverage, model: model)
         return view
     }
 
@@ -99,6 +149,7 @@ struct LiveCameraView: UIViewRepresentable {
             context.coordinator.version = model.previewVersion
         }
         context.coordinator.syncMeshes(showMesh: showMesh, model: model)
+        context.coordinator.syncCoverage(showCoverage: showCoverage, model: model)
     }
 }
 

@@ -7,6 +7,7 @@ struct ScannerView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showPoints = true
     @State private var showMesh = false
+    @State private var showCoverage = true
     @State private var showSettings = false
     @State private var showArchive = false
     @State private var showDetails = false
@@ -21,7 +22,12 @@ struct ScannerView: View {
         ZStack {
             Color(red: 0.035, green: 0.055, blue: 0.07).ignoresSafeArea()
             if model.supported && !model.cameraDenied {
-                LiveCameraView(model: model, showPoints: showPoints, showMesh: showMesh).ignoresSafeArea()
+                LiveCameraView(
+                    model: model,
+                    showPoints: showPoints,
+                    showMesh: showMesh,
+                    showCoverage: showCoverage && model.effectiveSettings.saveImages
+                ).ignoresSafeArea()
                 LinearGradient(colors: [.black.opacity(0.7), .clear, .black.opacity(0.4)],
                                startPoint: .top, endPoint: .bottom).ignoresSafeArea().allowsHitTesting(false)
             } else {
@@ -48,6 +54,9 @@ struct ScannerView: View {
                         Text(L("REC")).font(.caption.bold()).monospaced()
                     }
                 }.padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                if model.isRecording && showCoverage && model.effectiveSettings.saveImages {
+                    PhotoCoverageLegendBar(snapshot: model.coverageSnapshot, meshCoveredRatio: model.meshCoveredRatio)
+                }
                 Spacer()
                 if model.supported && !model.cameraDenied {
                     HStack {
@@ -77,6 +86,16 @@ struct ScannerView: View {
                                     .frame(width: 48, height: 48)
                                     .background(.ultraThinMaterial, in: Circle())
                             }.accessibilityLabel(L(showMesh ? "Hide Mesh" : "Show Mesh"))
+
+                            if model.effectiveSettings.saveImages {
+                                Button { showCoverage.toggle() } label: {
+                                    Image(systemName: showCoverage ? "viewfinder.circle.fill" : "viewfinder.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(showCoverage ? mint : .white)
+                                        .frame(width: 48, height: 48)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                }.accessibilityLabel(L(showCoverage ? "Hide Photo Coverage" : "Show Photo Coverage"))
+                            }
                         }
                     }
                 }

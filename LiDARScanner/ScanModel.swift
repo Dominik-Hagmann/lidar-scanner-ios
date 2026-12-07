@@ -72,6 +72,9 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var meshVersion = 0
     private var lastMeshPublishTime: TimeInterval = 0
     var hasMesh: Bool { !meshAnchors.isEmpty }
+    private let coverageTracker = PhotoCoverageTracker()
+    @Published private(set) var coverageSnapshot: PhotoCoverageSnapshot = .empty
+    @Published private(set) var meshCoveredRatio: Double = 0
     @Published var activeGroundControlPoints: [GroundControlPoint] = []
     @Published var activeAnnotations: [CloudAnnotation] = []
     // Worker queue only:
@@ -210,6 +213,9 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
             let configuration = activeSettings.core
             let currentScanID = scanID
             savedImageCount = 0
+            coverageTracker.reset()
+            coverageSnapshot = .empty
+            meshCoveredRatio = 0
             worker.async {
                 pc_reset(cloud, configuration)
                 self.workerSavedImages = 0
@@ -269,6 +275,9 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                 self.meshChunkVersions.removeAll()
                 self.meshReconstructionActive = false
                 self.meshVersion += 1
+                self.coverageTracker.reset()
+                self.coverageSnapshot = .empty
+                self.meshCoveredRatio = 0
                 self.activeGroundControlPoints = []
                 self.activeAnnotations = []
                 self.pointCount = 0; self.activeSeconds = 0
@@ -350,6 +359,7 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                 }
                 self.workerLastTimestamp = frame.timestamp
                 self.workerWidth = result.width; self.workerHeight = result.height
+                var updatedCoverage: PhotoCoverageSnapshot?
                 if saveImages &&
                    (frame.timestamp - self.workerLastImageTime >= GaussianCapture.interval) &&
                    GaussianCapture.needsView(frame.camera.transform, after: self.workerLastImagePose) {
@@ -358,6 +368,12 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                             self.workerSavedImages += 1
                             self.workerLastImageTime = frame.timestamp
                             self.workerLastImagePose = frame.camera.transform
+                            updatedCoverage = self.coverageTracker.recordPhoto(
+                                from: frame,
+                                minDepth: 0.2,
+                                maxDepth: Float(self.activeSettings.maxDepth),
+                                minConfidence: UInt8(self.activeSettings.minConfidence)
+                            )
                         }
                     }
                 }
@@ -367,6 +383,7 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                 let width = result.width
                 let height = result.height
                 let imagesCount = self.workerSavedImages
+                let coverageSnapshotToPublish = updatedCoverage
                 DispatchQueue.main.async {
                     self.processingFrame = false
                     guard thisGeneration == self.generation else { return }
@@ -377,6 +394,15 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                     self.depthWidth = width
                     self.depthHeight = height
                     self.savedImageCount = imagesCount
+                    if let coverageSnapshotToPublish {
+                        self.coverageSnapshot = coverageSnapshotToPublish
+                        if !self.meshAnchors.isEmpty {
+                            self.meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                                anchors: Array(self.meshAnchors.values),
+                                snapshot: coverageSnapshotToPublish
+                            ).covered
+                        }
+                    }
                     if let points = result.preview { self.preview = points; self.previewVersion += 1 }
                     if self.isRecording && os_proc_available_memory() < Self.captureMemoryReserve {
                         self.closeSession(reason: "Die Erfassung wurde wegen knappen Arbeitsspeichers beendet. Für weitere Aufnahmen bitte einen neuen Scan beginnen.")
@@ -438,7 +464,15 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                 addedMesh = true
             }
         }
-        if addedMesh { meshVersion += 1 }
+        if addedMesh {
+            meshVersion += 1
+            if coverageSnapshot.stats.photoCount > 0 {
+                meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                    anchors: Array(meshAnchors.values),
+                    snapshot: coverageSnapshot
+                ).covered
+            }
+        }
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
@@ -456,6 +490,12 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
             if now - lastMeshPublishTime >= 0.4 {
                 lastMeshPublishTime = now
                 meshVersion += 1
+                if coverageSnapshot.stats.photoCount > 0 {
+                    meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                        anchors: Array(meshAnchors.values),
+                        snapshot: coverageSnapshot
+                    ).covered
+                }
             }
         }
     }
@@ -470,7 +510,15 @@ final class ScanModel: NSObject, ObservableObject, ARSessionDelegate {
                 removedMesh = true
             }
         }
-        if removedMesh { meshVersion += 1 }
+        if removedMesh {
+            meshVersion += 1
+            if coverageSnapshot.stats.photoCount > 0 {
+                meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                    anchors: Array(meshAnchors.values),
+                    snapshot: coverageSnapshot
+                ).covered
+            }
+        }
     }
 
     func meshAnchorEntries() -> [(id: UUID, anchor: ARMeshAnchor, version: Int)] {

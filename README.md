@@ -11,7 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
 </p>
 
-The **LiDAR Scanner App** is a native, free and open-source app for capturing scenes with LiDAR-equipped iPhones and iPads. It produces **point clouds**, **surface meshes** and **locally processed Gaussian scenes** and exports them in open formats for further work in specialised software.
+The **LiDAR Scanner App** is a native, free and open-source app for capturing scenes with LiDAR-equipped iPhones and iPads. It produces **point clouds**, **surface meshes**, **locally processed Gaussian scenes**, and **Apple Photogrammetry USDZ models** and exports them in open formats for further work in specialised software.
 
 ## Why another iOS LiDAR scanner app?
 
@@ -29,9 +29,10 @@ This is exactly what the LiDAR Scanner App is made for.
 
 ## Features
 
-- **Two capture modes**
-  - **Point Cloud** – accumulates coloured LiDAR depth points and optional ARKit surface meshes; exports binary PLY, ASCII PLY, XYZ, CSV, ASPRS LAS, compressed LAZ, ASTM E57, and Wavefront OBJ (`mesh.obj`) with JSON metadata, GNSS tags, and Ground Control Points (`gcps.csv`).
-  - **Gaussian Splatting** – captures distinct views automatically and optimizes a 3D Gaussian scene directly on the device (`scene.ply`, `annotations.geojson`).
+- **Three capture modes**
+  - **Point Cloud** – accumulates coloured LiDAR depth points and optional ARKit surface meshes with live **3D photo-coverage guidance** and automatic keyframe JPEG saving; exports binary PLY, ASCII PLY, XYZ, CSV, ASPRS LAS, compressed LAZ, ASTM E57, and Wavefront OBJ (`mesh.obj`) with JSON metadata, GNSS tags, Ground Control Points (`gcps.csv`), and separate image ZIPs.
+  - **Gaussian Splatting** – captures distinct views automatically with live **3D photo-coverage guidance** (mesh color-coding + camera-view pins + HUD legend) and optimizes a 3D Gaussian scene directly on the device (`scene.ply`, `annotations.geojson`), retaining all captured frames under `images/`.
+  - **Photogrammetry (Apple Object Capture)** – native `RealityKit` `ObjectCaptureSession` + `PhotogrammetrySession` supporting both **Object** mode (bounding box + multi-pass/flip) and iOS 18 **Area** mode (`ignoreBoundingBox`), with `ObjectCapturePointCloudView` shot-location guidance, on-device USDZ reconstruction, QuickLook 3D preview, permanent `images/` preservation, and ZIP export.
 - **On-device 3D analysis & field georeferencing** – interactive 3D preview for both **Point Clouds** and **Gaussian Splats** with point-to-point distance measurement, 3D **Annotations** (points and polygons with floating name labels, 3D vertex/point editing, custom **tags**, and **GeoJSON / CSV+WKT / DXF / JSON** export), 3D Ground Control Point (GCP) tagging/editing, and optional offline GNSS coordinates, altitude, and compass heading.
 - **Fully on-device** – no API keys, servers or in-app accounts. Scans are processed offline; the share sheet passes only the selected files to the destination chosen by the user.
 - **Traceable records** – optional narrative PDF report and a processing log with recorded settings, decisions, processing steps and SHA-256 file hashes.
@@ -63,6 +64,7 @@ This is exactly what the LiDAR Scanner App is made for.
 | --- | --- |
 | Point-cloud workflow | Tested on a physical iPhone (previous version) |
 | Gaussian workflow | Automated tests pass; **physical-device validation pending** |
+| Photogrammetry workflow | Automated tests pass; **physical-device validation pending** |
 | iPad | Supported; device testing not yet documented |
 
 Details: [`docs/VALIDATION.md`](docs/VALIDATION.md). Version and build are defined in [`Info.plist`](LiDARScanner/Info.plist) and recorded in each scan's JSON metadata; PLY headers include the build number.

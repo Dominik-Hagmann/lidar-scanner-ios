@@ -35,6 +35,14 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
     private var statusPhrase = L10nPhrase("Move slowly around your subject.")
     private var statusFromProject = false
     private var cancellables: Set<AnyCancellable> = []
+    private var meshAnchors: [UUID: ARMeshAnchor] = [:]
+    private var meshChunkVersions: [UUID: Int] = [:]
+    private var meshReconstructionActive = false
+    private var lastMeshPublishTime: TimeInterval = 0
+    @Published private(set) var meshVersion = 0
+    private let coverageTracker = PhotoCoverageTracker()
+    @Published private(set) var coverageSnapshot: PhotoCoverageSnapshot = .empty
+    @Published private(set) var meshCoveredRatio: Double = 0
 
     override init() {
         super.init()
@@ -93,11 +101,24 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
         default: cameraDenied = true; setStatus("Please allow camera access in the device settings.")
         }
     }
+    private func makeConfiguration(meshReconstruction: Bool) -> ARWorldTrackingConfiguration {
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.frameSemantics = [.sceneDepth]
+        if meshReconstruction, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            configuration.sceneReconstruction = .mesh
+        }
+        configuration.worldAlignment = .gravity
+        configuration.isLightEstimationEnabled = false
+        return configuration
+    }
+
     private func startCamera() {
         guard foreground, current == nil else { return }
-        let configuration = ARWorldTrackingConfiguration()
-        configuration.frameSemantics = [.sceneDepth]; configuration.worldAlignment = .gravity
-        configuration.isLightEstimationEnabled = false
+        meshAnchors.removeAll()
+        meshChunkVersions.removeAll()
+        meshReconstructionActive = false
+        meshVersion += 1
+        let configuration = makeConfiguration(meshReconstruction: false)
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         cameraReady = true; cameraDenied = false
         setStatus("Detecting surroundings…")
@@ -122,6 +143,13 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         isBusy = true; setStatus("Starting capture…"); lastPose = nil; lastTime = -Double.infinity
+        meshAnchors.removeAll()
+        meshChunkVersions.removeAll()
+        meshReconstructionActive = false
+        meshVersion += 1
+        coverageTracker.reset()
+        coverageSnapshot = .empty
+        meshCoveredRatio = 0
         LocationService.shared.startUpdating()
         let now = Date()
         var project = GaussianProject(id: UUID(), startedAt: now, updatedAt: now,
@@ -139,6 +167,10 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
                     self.current = project; self.isBusy = false
                     if self.foreground {
                         self.isRecording = true; UIApplication.shared.isIdleTimerDisabled = true
+                        if !self.meshReconstructionActive && ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+                            self.meshReconstructionActive = true
+                            self.session.run(self.makeConfiguration(meshReconstruction: true), options: [])
+                        }
                         self.setStatus("Move slowly around your subject. Tap Finish when you have covered it.")
                     } else {
                         self.finish(reason: "app_background", process: false)
@@ -185,9 +217,17 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
                     throw GaussianError.message(LanguageManager.string("Storage is nearly full. The captured images have been saved."))
                 }
                 try autoreleasepool { try GaussianCapture.write(frame, store: store, context: self.context, cloud: seed) }
+                let coverage = self.coverageTracker.recordPhoto(from: frame)
                 let snapshot = store.project
                 DispatchQueue.main.async {
                     self.frameInFlight = false; self.current = snapshot
+                    self.coverageSnapshot = coverage
+                    if !self.meshAnchors.isEmpty {
+                        self.meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                            anchors: Array(self.meshAnchors.values),
+                            snapshot: coverage
+                        ).covered
+                    }
                     if self.isRecording { self.setStatus("Move slowly around your subject. Tap Finish when you have covered it.") }
                 }
             } catch {
@@ -212,6 +252,13 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
         }
         TorchService.shared.turnOff()
         isRecording = false; isBusy = true; processingActive = process; cameraReady = false; session.pause()
+        meshAnchors.removeAll()
+        meshChunkVersions.removeAll()
+        meshReconstructionActive = false
+        meshVersion += 1
+        coverageTracker.reset()
+        coverageSnapshot = .empty
+        meshCoveredRatio = 0
         LocationService.shared.stopUpdating()
         setStatus("Saving your capture…")
         stop.reset()
@@ -267,6 +314,13 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
     func newCapture() {
         guard !isBusy, !isRecording else { return }
         current = nil; trackingNormal = false; cameraReady = false
+        meshAnchors.removeAll()
+        meshChunkVersions.removeAll()
+        meshReconstructionActive = false
+        meshVersion += 1
+        coverageTracker.reset()
+        coverageSnapshot = .empty
+        meshCoveredRatio = 0
         worker.async { self.store = nil }
         setStatus("Move slowly around your subject.")
         prepare()
@@ -275,6 +329,13 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
         guard !isBusy, !isRecording else { return }
         TorchService.shared.turnOff()
         session.pause(); cameraReady = false; trackingNormal = false; foreground = false
+        meshAnchors.removeAll()
+        meshChunkVersions.removeAll()
+        meshReconstructionActive = false
+        meshVersion += 1
+        coverageTracker.reset()
+        coverageSnapshot = .empty
+        meshCoveredRatio = 0
     }
     func enterMode() {
         foreground = true
@@ -303,6 +364,77 @@ final class GaussianModel: NSObject, ObservableObject, ARSessionDelegate {
         errorMessage = error.localizedDescription
     }
     func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { false }
+
+    func meshAnchorEntries() -> [(id: UUID, anchor: ARMeshAnchor, version: Int)] {
+        meshAnchors.map { (id: $0.key, anchor: $0.value, version: meshChunkVersions[$0.key] ?? 0) }
+    }
+
+    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+        guard isRecording, !isBusy else { return }
+        var addedMesh = false
+        for anchor in anchors {
+            if let mesh = anchor as? ARMeshAnchor {
+                meshAnchors[mesh.identifier] = mesh
+                meshChunkVersions[mesh.identifier, default: 0] += 1
+                addedMesh = true
+            }
+        }
+        if addedMesh {
+            meshVersion += 1
+            if coverageSnapshot.stats.photoCount > 0 {
+                meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                    anchors: Array(meshAnchors.values),
+                    snapshot: coverageSnapshot
+                ).covered
+            }
+        }
+    }
+
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        guard isRecording, !isBusy else { return }
+        var updatedMesh = false
+        for anchor in anchors {
+            if let mesh = anchor as? ARMeshAnchor {
+                meshAnchors[mesh.identifier] = mesh
+                meshChunkVersions[mesh.identifier, default: 0] += 1
+                updatedMesh = true
+            }
+        }
+        if updatedMesh {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastMeshPublishTime >= 0.4 {
+                lastMeshPublishTime = now
+                meshVersion += 1
+                if coverageSnapshot.stats.photoCount > 0 {
+                    meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                        anchors: Array(meshAnchors.values),
+                        snapshot: coverageSnapshot
+                    ).covered
+                }
+            }
+        }
+    }
+
+    func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        guard isRecording, !isBusy else { return }
+        var removedMesh = false
+        for anchor in anchors {
+            if let mesh = anchor as? ARMeshAnchor {
+                meshAnchors.removeValue(forKey: mesh.identifier)
+                meshChunkVersions.removeValue(forKey: mesh.identifier)
+                removedMesh = true
+            }
+        }
+        if removedMesh {
+            meshVersion += 1
+            if coverageSnapshot.stats.photoCount > 0 {
+                meshCoveredRatio = PhotoCoverageTracker.computeMeshCoverageRatios(
+                    anchors: Array(meshAnchors.values),
+                    snapshot: coverageSnapshot
+                ).covered
+            }
+        }
+    }
 
     func refreshArchive() {
         worker.async {

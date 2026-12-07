@@ -64,7 +64,7 @@ struct SettingsSheet: View {
                         ForEach(ExportFormat.allCases) { Text($0.title).tag($0) }
                     }
                     Toggle(L("Save Camera Images"), isOn: $model.settings.saveImages)
-                    Text(L("Saves camera keyframes as JPEG images during scanning so they can be exported separately as a ZIP archive."))
+                    Text(L("Enabled by default. Saves camera keyframes as JPEG images during scanning (for ZIP export) and powers the live photo-coverage guidance."))
                         .font(.caption).foregroundStyle(.secondary)
                     Text(L("PLY, CSV, LAS, LAZ, and ASTM E57 preserve RGB color and confidence; XYZ contains three coordinate columns. All coordinates are local, in meters, with Z pointing up. Each scan includes a JSON metadata file."))
                         .font(.caption).foregroundStyle(.secondary)

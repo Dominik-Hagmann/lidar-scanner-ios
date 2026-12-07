@@ -39,6 +39,8 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: CoreLocation.framework
       - sdk: MapKit.framework
+      - sdk: RealityKit.framework
+      - sdk: QuickLook.framework
       - sdk: libz.tbd
       - sdk: libc++.tbd
     settings:

@@ -11,13 +11,14 @@ struct GaussianScannerView: View {
     @State private var preview = false
     @State private var previewFullScreen = false
     @State private var showCredits = false
+    @State private var showCoverage = true
     private let mint = Color(red: 0.38, green: 0.93, blue: 0.76)
 
     var body: some View {
         ZStack {
             Color(red: 0.035, green: 0.055, blue: 0.07).ignoresSafeArea()
             if model.cameraReady {
-                GaussianCameraView(session: model.session).ignoresSafeArea()
+                GaussianCameraView(model: model, showCoverage: showCoverage).ignoresSafeArea()
                 LinearGradient(colors: [.black.opacity(0.7), .clear, .black.opacity(0.4)],
                     startPoint: .top, endPoint: .bottom).ignoresSafeArea().allowsHitTesting(false)
             }
@@ -61,6 +62,9 @@ struct GaussianScannerView: View {
                     Text(model.status).font(.subheadline)
                     Spacer(minLength: 0)
                 }.padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                if model.isRecording && showCoverage {
+                    PhotoCoverageLegendBar(snapshot: model.coverageSnapshot, meshCoveredRatio: model.meshCoveredRatio)
+                }
                 Spacer()
                 if !model.cameraReady {
                     if let p = model.current, p.hasResult {
@@ -79,16 +83,27 @@ struct GaussianScannerView: View {
                     } else if model.current == nil {
                         Image(systemName: "viewfinder").font(.system(size: 72, weight: .ultraLight)).foregroundStyle(mint)
                     }
-                } else if torch.isAvailable {
+                } else {
                     HStack {
                         Spacer()
-                        Button { torch.toggle() } label: {
-                            Image(systemName: torch.isOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                                .font(.title3)
-                                .foregroundStyle(torch.isOn ? .yellow : .white)
-                                .frame(width: 48, height: 48)
-                                .background(.ultraThinMaterial, in: Circle())
-                        }.accessibilityLabel(L(torch.isOn ? "Turn Off Torch" : "Turn On Torch"))
+                        VStack(spacing: 12) {
+                            if torch.isAvailable {
+                                Button { torch.toggle() } label: {
+                                    Image(systemName: torch.isOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(torch.isOn ? .yellow : .white)
+                                        .frame(width: 48, height: 48)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                }.accessibilityLabel(L(torch.isOn ? "Turn Off Torch" : "Turn On Torch"))
+                            }
+                            Button { showCoverage.toggle() } label: {
+                                Image(systemName: showCoverage ? "viewfinder.circle.fill" : "viewfinder.circle")
+                                    .font(.title3)
+                                    .foregroundStyle(showCoverage ? mint : .white)
+                                    .frame(width: 48, height: 48)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }.accessibilityLabel(L(showCoverage ? "Hide Photo Coverage" : "Show Photo Coverage"))
+                        }
                     }
                 }
                 Spacer()
@@ -251,12 +266,76 @@ struct GaussianScannerView: View {
 }
 
 private struct GaussianCameraView: UIViewRepresentable {
-    let session: ARSession
-    func makeUIView(context: Context) -> ARSCNView {
-        let view = ARSCNView(); view.session = session; view.scene = SCNScene(); view.preferredFramesPerSecond = 30
-        view.automaticallyUpdatesLighting = false; return view
+    @ObservedObject var model: GaussianModel
+    let showCoverage: Bool
+
+    final class Coordinator {
+        let coverageRootNode = SCNNode()
+        let cameraPinsNode = SCNNode()
+        private var coverageChunkNodes: [UUID: (node: SCNNode, meshVersion: Int, coverageVersion: Int)] = [:]
+        private var renderedCoverageVersion = -1
+        private var renderedPinCount = 0
+
+        func syncCoverage(showCoverage: Bool, model: GaussianModel) {
+            let visible = showCoverage && model.isRecording
+            coverageRootNode.isHidden = !visible
+            cameraPinsNode.isHidden = !visible
+            guard visible else { return }
+
+            let coverageVersion = model.coverageSnapshot.version
+            let entries = model.meshAnchorEntries()
+            let activeIDs = Set(entries.map(\.id))
+
+            for (id, entry) in coverageChunkNodes where !activeIDs.contains(id) {
+                entry.node.removeFromParentNode()
+                coverageChunkNodes.removeValue(forKey: id)
+            }
+
+            let snapshot = model.coverageSnapshot
+            for item in entries {
+                if let existing = coverageChunkNodes[item.id] {
+                    if existing.meshVersion != item.version || existing.coverageVersion != coverageVersion {
+                        existing.node.simdTransform = item.anchor.transform
+                        existing.node.geometry = PhotoCoverageVisuals.makeCoverageGeometry(from: item.anchor, snapshot: snapshot)
+                        coverageChunkNodes[item.id] = (existing.node, item.version, coverageVersion)
+                    }
+                } else {
+                    let chunkNode = SCNNode()
+                    chunkNode.simdTransform = item.anchor.transform
+                    chunkNode.geometry = PhotoCoverageVisuals.makeCoverageGeometry(from: item.anchor, snapshot: snapshot)
+                    coverageRootNode.addChildNode(chunkNode)
+                    coverageChunkNodes[item.id] = (chunkNode, item.version, coverageVersion)
+                }
+            }
+
+            if renderedCoverageVersion != coverageVersion {
+                renderedCoverageVersion = coverageVersion
+                PhotoCoverageVisuals.syncCameraPins(
+                    into: cameraPinsNode,
+                    positions: snapshot.cameraPositions,
+                    existingCount: &renderedPinCount
+                )
+            }
+        }
     }
-    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> ARSCNView {
+        let view = ARSCNView()
+        view.session = model.session
+        view.scene = SCNScene()
+        view.scene.rootNode.addChildNode(context.coordinator.coverageRootNode)
+        view.scene.rootNode.addChildNode(context.coordinator.cameraPinsNode)
+        view.preferredFramesPerSecond = 30
+        view.automaticallyUpdatesLighting = false
+        context.coordinator.syncCoverage(showCoverage: showCoverage, model: model)
+        return view
+    }
+
+    func updateUIView(_ uiView: ARSCNView, context: Context) {
+        context.coordinator.syncCoverage(showCoverage: showCoverage, model: model)
+    }
 }
 
 struct GaussianDetailsView: View {

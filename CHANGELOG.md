@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added **Photogrammetry** mode (`RealityKit` `ObjectCaptureSession` and on-device `PhotogrammetrySession`) supporting both **Object** (bounding-box detection & multi-pass/flip) and iOS 18 **Area** (`ignoreBoundingBox`) capture, live `ObjectCapturePointCloudView` shot-location guidance, QuickLook USDZ preview, permanent `images/` preservation, and `Images (ZIP)` / `Capture (ZIP)` exports.
+- Added live **3D photo-coverage guidance** (`PhotoCoverageTracker`, vertex-colored AR mesh coverage overlay, 3D camera-view pins, and HUD coverage legend) for **Gaussian Splatting** and **Point Cloud** modes.
+- Ensured captured camera photos are preserved by default across all capture modes (`Point Cloud`, `Gaussian Splatting`, and `Photogrammetry`).
+
 ## 1.3.0 (Build 5) – 2026-11-13
 
 - Added **3D Annotations** (Points and Polygons) directly on **Point Clouds** and **Gaussian Splat scenes** with floating 3D name labels (tap to edit), 3D vertex/point editing, custom **Tags**, tag filtering/grouping, PDF report summaries, persistence in `metadata.json` / `scan.json` / `annotations.geojson`, and **GeoJSON (3D)**, **CSV + WKT Z**, **DXF** (layers by tag), and **JSON** exports.
