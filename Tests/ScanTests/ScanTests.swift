@@ -1626,6 +1626,82 @@ final class ScanTests: XCTestCase {
         let settings = ScanSettings()
         XCTAssertTrue(settings.saveImages)
     }
+
+    func testPhotogrammetryStoreReconcilesStaleReconstructingProjects() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("photogrammetry-reconcile-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48))
+        let image = renderer.image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        }
+        let imgData = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
+
+        // 1. Stale reconstructing project WITH non-empty model.usdz -> heals to .completed and keeps images/
+        var completedProj = PhotogrammetryProject(
+            id: UUID(),
+            startedAt: Date(),
+            updatedAt: Date(),
+            appVersion: "1.3.0",
+            appBuild: "5",
+            device: "iPhone19,7",
+            operatingSystem: "26.0",
+            captureMode: .object,
+            phase: .reconstructing,
+            shotCount: 1,
+            passCount: 1
+        )
+        try PhotogrammetryStore.createDirectories(for: completedProj, baseRoot: tempRoot)
+        try imgData.write(to: completedProj.imagesDirectory(in: tempRoot).appendingPathComponent("IMG_0001.jpg"), options: .atomic)
+        try Data("usdz-model-bytes".utf8).write(to: completedProj.modelURL(in: tempRoot), options: .atomic)
+        try PhotogrammetryStore.save(completedProj, baseRoot: tempRoot)
+
+        // 2. Stale reconstructing project WITHOUT model.usdz -> heals to .captured
+        var incompleteProj = PhotogrammetryProject(
+            id: UUID(),
+            startedAt: Date().addingTimeInterval(-60),
+            updatedAt: Date(),
+            appVersion: "1.3.0",
+            appBuild: "5",
+            device: "iPhone19,7",
+            operatingSystem: "26.0",
+            captureMode: .area,
+            phase: .reconstructing,
+            shotCount: 1,
+            passCount: 1
+        )
+        try PhotogrammetryStore.createDirectories(for: incompleteProj, baseRoot: tempRoot)
+        try imgData.write(to: incompleteProj.imagesDirectory(in: tempRoot).appendingPathComponent("IMG_0001.jpg"), options: .atomic)
+        try PhotogrammetryStore.save(incompleteProj, baseRoot: tempRoot)
+
+        // 3. Actively reconstructing project excluded via reconcilingStaleExcept -> remains .reconstructing
+        var activeProj = PhotogrammetryProject(
+            id: UUID(),
+            startedAt: Date().addingTimeInterval(-120),
+            updatedAt: Date(),
+            appVersion: "1.3.0",
+            appBuild: "5",
+            device: "iPhone19,7",
+            operatingSystem: "26.0",
+            captureMode: .object,
+            phase: .reconstructing,
+            shotCount: 1,
+            passCount: 1
+        )
+        try PhotogrammetryStore.createDirectories(for: activeProj, baseRoot: tempRoot)
+        try PhotogrammetryStore.save(activeProj, baseRoot: tempRoot)
+
+        let listed = try PhotogrammetryStore.list(baseRoot: tempRoot, reconcilingStaleExcept: activeProj.id)
+        let byID = Dictionary(uniqueKeysWithValues: listed.map { ($0.id, $0) })
+
+        XCTAssertEqual(byID[completedProj.id]?.phase, .completed)
+        XCTAssertEqual(completedProj.imageURLs(in: tempRoot).count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: completedProj.previewImageURL(in: tempRoot).path))
+        XCTAssertEqual(byID[incompleteProj.id]?.phase, .captured)
+        XCTAssertEqual(byID[activeProj.id]?.phase, .reconstructing)
+    }
 }
 
 private extension JSONDecoder {

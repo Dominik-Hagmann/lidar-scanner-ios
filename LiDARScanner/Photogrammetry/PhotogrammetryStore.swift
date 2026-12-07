@@ -40,18 +40,37 @@ enum PhotogrammetryStore {
         try data.write(to: project.metadataURL(in: baseRoot), options: .atomic)
     }
 
-    static func list(baseRoot: URL? = nil) throws -> [PhotogrammetryProject] {
+    static func list(
+        baseRoot: URL? = nil,
+        reconcilingStaleExcept activeReconstructionID: UUID? = nil
+    ) throws -> [PhotogrammetryProject] {
         let rootURL = baseRoot ?? root
-        guard FileManager.default.fileExists(atPath: rootURL.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: rootURL.path) else { return [] }
+        return try fm.contentsOfDirectory(
             at: rootURL,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ).compactMap { directory in
             let metaURL = directory.appendingPathComponent("scan.json")
             guard let data = try? Data(contentsOf: metaURL),
-                  let project = try? decoder.decode(PhotogrammetryProject.self, from: data) else {
+                  var project = try? decoder.decode(PhotogrammetryProject.self, from: data) else {
                 return nil
+            }
+            if project.phase == .reconstructing, project.id != activeReconstructionID {
+                let modelURL = project.modelURL(in: baseRoot)
+                let modelSize = (try? fm.attributesOfItem(atPath: modelURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                if fm.fileExists(atPath: modelURL.path), modelSize > 0 {
+                    project.phase = .completed
+                    try? save(project, baseRoot: baseRoot)
+                    cleanupCheckpoints(for: project, baseRoot: baseRoot)
+                    if !fm.fileExists(atPath: project.previewImageURL(in: baseRoot).path) {
+                        writeThumbnail(for: project, baseRoot: baseRoot)
+                    }
+                } else {
+                    project.phase = .captured
+                    try? save(project, baseRoot: baseRoot)
+                }
             }
             return project
         }.sorted { $0.startedAt > $1.startedAt }

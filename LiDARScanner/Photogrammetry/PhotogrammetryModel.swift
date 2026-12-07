@@ -569,8 +569,8 @@ final class PhotogrammetryModel: ObservableObject {
                 try session.process(requests: [request])
 
                 var modelCompleted = false
-                for try await output in session.outputs {
-                    if Task.isCancelled { break }
+                outputLoop: for try await output in session.outputs {
+                    if Task.isCancelled { break outputLoop }
                     switch output {
                     case .requestProgress(_, let fractionComplete):
                         self.reconstructionProgress = min(1, max(0, fractionComplete))
@@ -583,6 +583,7 @@ final class PhotogrammetryModel: ObservableObject {
                     case .requestComplete(_, let result):
                         if case .modelFile = result {
                             modelCompleted = true
+                            self.reconstructionProgress = 1.0
                         }
                     case .requestError(_, let err):
                         throw err
@@ -593,7 +594,7 @@ final class PhotogrammetryModel: ObservableObject {
                         self.finishReconstruction(project: working, error: nil)
                         return
                     case .processingComplete:
-                        break
+                        break outputLoop
                     default:
                         break
                     }
@@ -632,6 +633,11 @@ final class PhotogrammetryModel: ObservableObject {
         reconstructionTask = nil
         isReconstructing = false
         isBusy = false
+        if project.phase == .completed {
+            reconstructionProgress = 1.0
+            reconstructionStageText = ""
+            stagePhrase = nil
+        }
         UIApplication.shared.isIdleTimerDisabled = false
         current = project
         statusFromProject = true
@@ -676,8 +682,9 @@ final class PhotogrammetryModel: ObservableObject {
     }
 
     func refreshArchive() {
+        let activeReconstructionID = isReconstructing ? current?.id : nil
         Task.detached(priority: .userInitiated) { [weak self] in
-            let loaded = (try? PhotogrammetryStore.list()) ?? []
+            let loaded = (try? PhotogrammetryStore.list(reconcilingStaleExcept: activeReconstructionID)) ?? []
             await MainActor.run {
                 self?.archive = loaded
             }
