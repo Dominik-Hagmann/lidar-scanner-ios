@@ -271,15 +271,11 @@ private struct GaussianCameraView: UIViewRepresentable {
 
     final class Coordinator {
         let coverageRootNode = SCNNode()
-        let cameraPinsNode = SCNNode()
         private var coverageChunkNodes: [UUID: (node: SCNNode, meshVersion: Int, coverageVersion: Int)] = [:]
-        private var renderedCoverageVersion = -1
-        private var renderedPinCount = 0
 
         func syncCoverage(showCoverage: Bool, model: GaussianModel) {
             let visible = showCoverage && model.isRecording
             coverageRootNode.isHidden = !visible
-            cameraPinsNode.isHidden = !visible
             guard visible else { return }
 
             let coverageVersion = model.coverageSnapshot.version
@@ -307,15 +303,6 @@ private struct GaussianCameraView: UIViewRepresentable {
                     coverageChunkNodes[item.id] = (chunkNode, item.version, coverageVersion)
                 }
             }
-
-            if renderedCoverageVersion != coverageVersion {
-                renderedCoverageVersion = coverageVersion
-                PhotoCoverageVisuals.syncCameraPins(
-                    into: cameraPinsNode,
-                    positions: snapshot.cameraPositions,
-                    existingCount: &renderedPinCount
-                )
-            }
         }
     }
 
@@ -326,7 +313,6 @@ private struct GaussianCameraView: UIViewRepresentable {
         view.session = model.session
         view.scene = SCNScene()
         view.scene.rootNode.addChildNode(context.coordinator.coverageRootNode)
-        view.scene.rootNode.addChildNode(context.coordinator.cameraPinsNode)
         view.preferredFramesPerSecond = 30
         view.automaticallyUpdatesLighting = false
         context.coordinator.syncCoverage(showCoverage: showCoverage, model: model)

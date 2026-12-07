@@ -44,13 +44,10 @@ struct LiveCameraView: UIViewRepresentable {
         let node = SCNNode()
         let meshRootNode = SCNNode()
         let coverageRootNode = SCNNode()
-        let cameraPinsNode = SCNNode()
         var version = -1
         var renderedMeshVersion = -1
         private var chunkNodes: [UUID: (node: SCNNode, version: Int)] = [:]
         private var coverageChunkNodes: [UUID: (node: SCNNode, meshVersion: Int, coverageVersion: Int)] = [:]
-        private var renderedCoverageVersion = -1
-        private var renderedPinCount = 0
 
         func syncMeshes(showMesh: Bool, model: ScanModel) {
             meshRootNode.isHidden = !showMesh
@@ -86,7 +83,6 @@ struct LiveCameraView: UIViewRepresentable {
         func syncCoverage(showCoverage: Bool, model: ScanModel) {
             let visible = showCoverage && model.isRecording
             coverageRootNode.isHidden = !visible
-            cameraPinsNode.isHidden = !visible
             guard visible else { return }
 
             let coverageVersion = model.coverageSnapshot.version
@@ -113,15 +109,6 @@ struct LiveCameraView: UIViewRepresentable {
                     coverageChunkNodes[item.id] = (chunkNode, item.version, coverageVersion)
                 }
             }
-
-            if renderedCoverageVersion != coverageVersion {
-                renderedCoverageVersion = coverageVersion
-                PhotoCoverageVisuals.syncCameraPins(
-                    into: cameraPinsNode,
-                    positions: snapshot.cameraPositions,
-                    existingCount: &renderedPinCount
-                )
-            }
         }
     }
 
@@ -134,7 +121,6 @@ struct LiveCameraView: UIViewRepresentable {
         view.scene.rootNode.addChildNode(context.coordinator.node)
         view.scene.rootNode.addChildNode(context.coordinator.meshRootNode)
         view.scene.rootNode.addChildNode(context.coordinator.coverageRootNode)
-        view.scene.rootNode.addChildNode(context.coordinator.cameraPinsNode)
         view.automaticallyUpdatesLighting = false
         view.preferredFramesPerSecond = 30
         context.coordinator.syncMeshes(showMesh: showMesh, model: model)

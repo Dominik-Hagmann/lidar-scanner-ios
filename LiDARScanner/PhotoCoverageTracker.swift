@@ -387,29 +387,6 @@ enum PhotoCoverageVisuals {
         scn.materials = [mat]
         return scn
     }
-
-    static func syncCameraPins(into rootNode: SCNNode, positions: [SIMD3<Float>], existingCount: inout Int) {
-        if positions.count < existingCount {
-            rootNode.childNodes.forEach { $0.removeFromParentNode() }
-            existingCount = 0
-        }
-        guard positions.count > existingCount else { return }
-
-        let sphere = SCNSphere(radius: 0.016)
-        sphere.segmentCount = 10
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.diffuse.contents = UIColor(red: 0.38, green: 0.93, blue: 0.76, alpha: 0.85)
-        material.writesToDepthBuffer = false
-        sphere.materials = [material]
-
-        for i in existingCount..<positions.count {
-            let pin = SCNNode(geometry: sphere)
-            pin.simdPosition = positions[i]
-            rootNode.addChildNode(pin)
-        }
-        existingCount = positions.count
-    }
 }
 
 struct PhotoCoverageLegendBar: View {
